@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPU Monitor</title>
+<style>
+  :root {
+    --bg: #f3f6fb; --card: #ffffff; --ink: #17243a; --muted: #708098;
+    --line: #e9edf4; --plot: #fafbfd; --trough: #edf1f7;
+    --blue: #3976e8; --green: #1c9b71; --amber: #e5a336; --red: #d85b5b; --temp: #b55d16;
+    --shadow: 0 1px 2px rgba(23, 36, 58, .05), 0 6px 20px rgba(23, 36, 58, .05);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1520; --card: #172031; --ink: #e6ecf5; --muted: #8b99ae;
+      --line: #243047; --plot: #131b2a; --trough: #24304a;
+      --blue: #5b8ff0; --green: #2fb889; --amber: #eab04d; --red: #e26d6d; --temp: #e08a46;
+      --shadow: none;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg); color: var(--ink);
+    font: 14px/1.4 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+    padding: 24px 28px 20px; min-height: 100vh; display: flex; flex-direction: column;
+  }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+  h1 { font-size: 28px; margin: 0; letter-spacing: -.01em; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
+  .controls { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; padding-top: 6px; }
+  select {
+    font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 10px;
+  }
+  .status { display: flex; justify-content: space-between; align-items: center; margin: 20px 0 14px; gap: 12px; flex-wrap: wrap; }
+  .status-left { display: flex; align-items: center; gap: 8px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--amber); }
+  .dot.live { background: var(--green); box-shadow: 0 0 0 0 rgba(28, 155, 113, .5); animation: pulse 2s infinite; }
+  @keyframes pulse { 70% { box-shadow: 0 0 0 7px rgba(28, 155, 113, 0); } 100% { box-shadow: 0 0 0 0 rgba(28, 155, 113, 0); } }
+  .muted { color: var(--muted); font-size: 13px; }
+  main { flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 560px), 1fr)); gap: 16px; align-content: start; }
+  .card { background: var(--card); border-radius: 14px; padding: 18px 22px 20px; box-shadow: var(--shadow); }
+  .card-head { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+  .card-head b { letter-spacing: .04em; }
+  .gpu-name { font-size: 16px; font-weight: 700; margin: 3px 0 16px; }
+  .card-body { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(220px, 1.25fr); gap: 20px; }
+  @media (max-width: 620px) { .card-body { grid-template-columns: 1fr; } body { padding: 18px 14px; } }
+  .metric { margin-bottom: 14px; }
+  .metric:last-child { margin-bottom: 0; }
+  .label { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .05em; }
+  .value { font-size: 24px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; }
+  .value.small { font-size: 19px; }
+  .note { color: var(--muted); font-size: 12px; margin: 1px 0 7px; }
+  .bar { height: 7px; border-radius: 4px; background: var(--trough); overflow: hidden; }
+  .bar > span { display: block; height: 100%; width: 0; border-radius: 4px; transition: width .4s ease, background-color .4s; }
+  .chart-title { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .05em; margin-bottom: 4px; }
+  canvas { width: 100%; height: 340px; display: block; }
+  .message { grid-column: 1 / -1; }
+  .message h2 { font-size: 22px; margin: 0 0 10px; }
+  .message p { color: var(--muted); margin: 0; max-width: 680px; white-space: pre-wrap; }
+  footer { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin-top: 14px; gap: 12px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>GPU Monitor</h1>
+    <div class="sub">Live temperature, power draw and memory usage</div>
+  </div>
+  <label class="controls">Refresh
+    <select id="interval">
+      <option value="1">1 second</option>
+      <option value="2" selected>2 seconds</option>
+      <option value="5">5 seconds</option>
+    </select>
+  </label>
+</header>
+
+<div class="status">
+  <div class="status-left"><span class="dot" id="dot"></span><span id="status">Looking for NVIDIA GPU…</span></div>
+  <span class="muted" id="updated">Waiting for first reading</span>
+</div>
+
+<main id="cards">
+  <section class="card message" id="message">
+    <h2>Waiting for GPU data</h2>
+    <p>nvidia-smi readings will appear here.</p>
+  </section>
+</main>
+
+<footer>
+  <span>Data provided by NVIDIA System Management Interface</span>
+  <span>Served from this PC · no data leaves your network</span>
+</footer>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const cards = new Map();          // gpu index -> {root, parts, canvas}
+let latest = null;                // last state from the server
+let timer = null;
+
+// Remember the chosen refresh interval for this browser (best effort).
+try {
+  const saved = localStorage.getItem("gpuMonitorInterval");
+  if (saved) $("interval").value = saved;
+} catch (e) { /* storage unavailable */ }
+$("interval").addEventListener("change", () => {
+  try { localStorage.setItem("gpuMonitorInterval", $("interval").value); } catch (e) {}
+  poll();
+});
+
+function fmt(value, suffix = "", digits = 0) {
+  return value == null ? "—" : `${Number(value).toFixed(digits)}${suffix}`;
+}
+function clamp01(x) { return Math.min(1, Math.max(0, x)); }
+
+function temperatureColor(t) {
+  if (t == null) return css("--blue");
+  return t >= 80 ? css("--red") : t >= 65 ? css("--amber") : css("--green");
+}
+function temperatureNote(t) {
+  if (t == null) return "Sensor unavailable";
+  return t < 65 ? "Cool and steady" : t < 80 ? "Warm" : "Running hot";
+}
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function metricBlock(label, small) {
+  const root = el("div", "metric");
+  root.append(el("div", "label", label));
+  const value = el("div", small ? "value small" : "value", "—");
+  const note = el("div", "note", "");
+  const bar = el("div", "bar");
+  const fill = el("span");
+  bar.append(fill);
+  root.append(value, note, bar);
+  return { root, value, note, fill };
+}
+
+function createCard(index) {
+  const root = el("section", "card");
+  const head = el("div", "card-head");
+  const id = el("b", null, `GPU ${index}`);
+  const util = el("span", null, "");
+  head.append(id, util);
+  const name = el("div", "gpu-name", "");
+  const body = el("div", "card-body");
+  const metrics = el("div");
+  const temp = metricBlock("TEMPERATURE");
+  const power = metricBlock("POWER DRAW");
+  const memory = metricBlock("MEMORY ALLOCATION · GB", true);
+  const usage = metricBlock("GPU UTILIZATION");
+  metrics.append(temp.root, power.root, memory.root, usage.root);
+  const chartBox = el("div");
+  chartBox.append(el("div", "chart-title", "LIVE HISTORY · LAST 5 MIN"));
+  const canvas = document.createElement("canvas");
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", `History chart for GPU ${index}`);
+  chartBox.append(canvas);
+  body.append(metrics, chartBox);
+  root.append(head, name, body);
+  return { root, util, name, temp, power, memory, usage, canvas };
+}
+
+function setMetric(m, value, note, color, fraction) {
+  m.value.textContent = value;
+  m.note.textContent = note;
+  m.fill.style.background = color;
+  m.fill.style.width = `${clamp01(fraction || 0) * 100}%`;
+}
+
+function updateCard(card, gpu) {
+  card.util.textContent = gpu.utilization != null ? `${fmt(gpu.utilization, "%")} utilization` : "Utilization unavailable";
+  card.name.textContent = gpu.name;
+
+  setMetric(card.temp, fmt(gpu.temperature, "°C"), temperatureNote(gpu.temperature),
+            temperatureColor(gpu.temperature), gpu.temperature != null ? gpu.temperature / 100 : null);
+
+  const maxPower = gpu.power_max_limit || gpu.power_limit;
+  setMetric(card.power, fmt(gpu.power, " W", 1),
+            maxPower ? `of ${fmt(maxPower, " W")} max` : "Board power draw",
+            css("--blue"), gpu.power != null && maxPower ? gpu.power / maxPower : null);
+
+  const used = gpu.memory_used, total = gpu.memory_total;
+  setMetric(card.memory,
+            used != null && total != null ? `${(used / 1024).toFixed(1)} / ${(total / 1024).toFixed(1)} GB` : "—",
+            "Used / total VRAM in GB", css("--green"), used != null && total ? used / total : null);
+
+  setMetric(card.usage, fmt(gpu.utilization, "%"), "GPU processor load",
+            css("--amber"), gpu.utilization != null ? gpu.utilization / 100 : null);
+}
+
+function seriesFor(gpu, history) {
+  const maxPower = gpu.power_max_limit || gpu.power_limit;
+  const observedPower = Math.max(1, ...history.map((s) => s[2] || 0));
+  const observedMemory = Math.max(1, ...history.map((s) => s[3] || 0));
+  const memCeiling = gpu.memory_total ? gpu.memory_total / 1024 : observedMemory;
+  return [
+    { label: "Temperature", unit: "°C", color: css("--temp"), ceiling: 90, i: 1, digits: 0 },
+    { label: "Power draw", unit: "W", color: css("--blue"), ceiling: maxPower > 0 ? maxPower : observedPower, i: 2, digits: 0, nowDigits: 1 },
+    { label: "VRAM used", unit: "GB", color: css("--green"), ceiling: memCeiling > 0 ? memCeiling : 1, i: 3, digits: 1 },
+    { label: "GPU utilization", unit: "%", color: css("--amber"), ceiling: 100, i: 4, digits: 0 },
+  ];
+}
+
+function drawHistory(canvas, gpu, history, windowSeconds) {
+  const dpr = window.devicePixelRatio || 1;
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  if (!width || !height) return;
+  if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const series = seriesFor(gpu, history);
+  const left = 58, right = width - 4, footer = 18;
+  const lane = (height - footer) / series.length;
+  const muted = css("--muted"), grid = css("--line"), plotBg = css("--plot");
+  const font = getComputedStyle(document.body).fontFamily;
+
+  series.forEach((s, n) => {
+    const top = n * lane;
+    const plotTop = top + 18, baseline = top + lane - 8;
+    const ceiling = Math.max(s.ceiling, 1e-9);
+    ctx.fillStyle = s.color;
+    ctx.font = `600 11px ${font}`;
+    ctx.textAlign = "left"; ctx.textBaseline = "top";
+    ctx.fillText(`${s.label} · ${s.unit}`, 0, top);
+    // latest value on the right of the lane title
+    const last = history.length ? history[history.length - 1][s.i] : null;
+    ctx.textAlign = "right";
+    ctx.fillText(last == null ? "—" : `${Number(last).toFixed(s.nowDigits ?? s.digits)} ${s.unit}`, right, top);
+
+    ctx.fillStyle = plotBg;
+    ctx.fillRect(left, plotTop, right - left, baseline - plotTop);
+    ctx.font = `10px ${font}`;
+    ctx.textBaseline = "middle";
+    for (let level = 0; level <= 4; level++) {   // quarter-step grid, labels at 0 / half / max
+      const f = level / 4;
+      const y = baseline - (baseline - plotTop) * f;
+      ctx.strokeStyle = grid; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(left, Math.round(y) + .5); ctx.lineTo(right, Math.round(y) + .5); ctx.stroke();
+      if (level % 2 === 0) {
+        ctx.fillStyle = muted; ctx.textAlign = "right";
+        ctx.fillText(`${(ceiling * f).toFixed(s.digits)} ${s.unit}`, left - 6, y);
+      }
+    }
+
+    // trace, broken wherever a reading is missing
+    ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = 2; ctx.lineJoin = "round";
+    let run = [];
+    const flush = () => {
+      if (run.length > 1) {
+        ctx.beginPath();
+        run.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.stroke();
+      } else if (run.length === 1) {
+        ctx.beginPath(); ctx.arc(run[0][0], run[0][1], 2, 0, Math.PI * 2); ctx.fill();
+      }
+      run = [];
+    };
+    for (const sample of history) {
+      const value = sample[s.i];
+      if (value == null) { flush(); continue; }
+      const x = right - (right - left) * clamp01(sample[0] / windowSeconds);
+      const y = baseline - (baseline - plotTop) * clamp01(value / ceiling);
+      run.push([x, y]);
+    }
+    flush();
+  });
+
+  ctx.fillStyle = muted; ctx.font = `11px ${font}`; ctx.textBaseline = "bottom";
+  ctx.textAlign = "left"; ctx.fillText("5 min ago", left, height);
+  ctx.textAlign = "right"; ctx.fillText("Now", right, height);
+}
+
+function render(state) {
+  latest = state;
+  const main = $("cards"), message = $("message");
+  if (!state.ok) {
+    for (const card of cards.values()) card.root.remove();
+    cards.clear();
+    message.hidden = false;
+    message.querySelector("h2").textContent = "GPU data unavailable";
+    message.querySelector("p").textContent = state.error || "Unknown error.";
+    $("status").textContent = "Waiting for NVIDIA telemetry";
+    $("dot").className = "dot";
+    $("updated").textContent = "Will retry automatically";
+    return;
+  }
+  message.hidden = true;
+  const seen = new Set();
+  for (const gpu of state.gpus) {
+    const key = String(gpu.index);
+    seen.add(key);
+    if (!cards.has(key)) {
+      const card = createCard(key);
+      cards.set(key, card);
+      main.append(card.root);
+    }
+    updateCard(cards.get(key), gpu);
+  }
+  for (const [key, card] of cards) {
+    if (!seen.has(key)) { card.root.remove(); cards.delete(key); }
+  }
+  drawAll();
+  const n = state.gpus.length;
+  $("status").textContent = `Live · ${n} NVIDIA GPU${n === 1 ? "" : "s"} detected`;
+  $("dot").className = "dot live";
+  $("updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
+}
+
+function drawAll() {
+  if (!latest || !latest.ok) return;
+  for (const gpu of latest.gpus) {
+    const card = cards.get(String(gpu.index));
+    if (card) drawHistory(card.canvas, gpu, latest.history[String(gpu.index)] || [], latest.historySeconds || 300);
+  }
+}
+
+function showDisconnected() {
+  $("status").textContent = "Can't reach GPU Monitor. Is the app still running?";
+  $("dot").className = "dot";
+  $("updated").textContent = "Will retry automatically";
+}
+
+async function poll() {
+  clearTimeout(timer);
+  try {
+    const response = await fetch("/api/state", { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    render(await response.json());
+  } catch (e) {
+    showDisconnected();
+  }
+  timer = setTimeout(poll, Number($("interval").value) * 1000);
+}
+
+window.addEventListener("resize", drawAll);
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", () => {
+  if (latest && latest.ok) render(latest);
+});
+poll();
+</script>
+</body>
+</html>
