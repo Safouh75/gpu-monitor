@@ -3,12 +3,13 @@
 
 Runs a small local web server that polls nvidia-smi and serves a live dashboard
 in your browser. A system-tray icon lets you open the dashboard, allow other
-devices on your network to view it, or quit. If the tray libraries (pystray and
+devices on your network to view it (remembered between runs), or quit. If the tray libraries (pystray and
 Pillow) are not installed, it runs in a console window instead.
 
 Usage:
-    python gpu_monitor_web.py            # dashboard on this PC only
-    python gpu_monitor_web.py --lan      # also viewable from your phone or laptop
+    python gpu_monitor_web.py               # uses your last choice (this PC only at first)
+    python gpu_monitor_web.py --lan         # also viewable from your phone or laptop
+    python gpu_monitor_web.py --local-only  # back to this PC only
     python gpu_monitor_web.py --port 9000 --no-browser
 """
 
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -42,15 +44,58 @@ def resource_path(name: str) -> Path:
     return base / name
 
 
-def lan_address() -> str | None:
-    """Best guess at this PC's address on the local network."""
+def settings_path() -> Path:
+    """Where the app keeps its settings (%APPDATA%\\GPU Monitor on Windows)."""
+    if os.name == "nt" and os.environ.get("APPDATA"):
+        return Path(os.environ["APPDATA"]) / "GPU Monitor" / "settings.json"
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return base / "gpu-monitor" / "settings.json"
+
+
+def load_settings() -> dict[str, object]:
+    try:
+        data = json.loads(settings_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(**changes: object) -> None:
+    settings = load_settings()
+    settings.update(changes)
+    path = settings_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    except OSError:
+        pass  # settings are a convenience; the app still works without them
+
+
+def lan_addresses() -> list[str]:
+    """This PC's IPv4 addresses on local networks, most likely first."""
+    found: list[str] = []
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.connect(("10.255.255.255", 1))  # no packets are sent
-            address = probe.getsockname()[0]
-        return None if address.startswith("127.") else address
+            found.append(probe.getsockname()[0])
     except OSError:
-        return None
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            found.append(str(info[4][0]))
+    except OSError:
+        pass
+
+    def usable(address: str) -> bool:
+        return not address.startswith(("127.", "169.254.", "0."))
+
+    def rank(address: str) -> int:
+        # Home routers almost always hand out 192.168.x.x; 172.x is often a
+        # virtual adapter (Hyper-V, WSL, Docker), so it goes last.
+        return 0 if address.startswith("192.168.") else 1 if address.startswith("10.") else 2
+
+    unique = list(dict.fromkeys(a for a in found if usable(a)))
+    return sorted(unique, key=rank)
 
 
 class Telemetry:
@@ -132,13 +177,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
     server_version = "GPUMonitor/1.0"
     telemetry: Telemetry
     page: bytes
+    access_info = staticmethod(lambda: {})
 
     def do_GET(self) -> None:  # noqa: N802 (http.server naming)
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
             self._send(200, "text/html; charset=utf-8", self.page)
         elif path == "/api/state":
-            body = json.dumps(self.telemetry.snapshot(), separators=(",", ":")).encode()
+            state = self.telemetry.snapshot()
+            state["access"] = self.access_info()
+            body = json.dumps(state, separators=(",", ":")).encode()
             self._send(200, "application/json", body)
         elif path == "/favicon.ico":
             self._send(204, "text/plain", b"")
@@ -167,6 +215,7 @@ class WebServer:
         handler = type("Handler", (DashboardHandler,), {
             "telemetry": telemetry,
             "page": resource_path("web/index.html").read_bytes(),
+            "access_info": staticmethod(self.access_info),
         })
         self.handler = handler
         self.preferred_port = port
@@ -206,9 +255,17 @@ class WebServer:
         return f"http://localhost:{self.port}/"
 
     @property
+    def network_urls(self) -> list[str]:
+        return [f"http://{a}:{self.port}/" for a in lan_addresses()] if self.lan else []
+
+    @property
     def network_url(self) -> str | None:
-        address = lan_address() if self.lan else None
-        return f"http://{address}:{self.port}/" if address else None
+        urls = self.network_urls
+        return urls[0] if urls else None
+
+    def access_info(self) -> dict[str, object]:
+        return {"lan": self.lan, "port": self.port, "local": self.local_url,
+                "network": self.network_urls}
 
 
 def make_icon_image():
@@ -243,6 +300,7 @@ def run_tray(server: WebServer, telemetry: Telemetry) -> bool:
         except (OSError, RuntimeError) as exc:
             icon.notify(f"Could not change network access: {exc}", APP_NAME)
             return
+        save_settings(lan=server.lan)
         if server.lan and server.network_url:
             icon.notify(f"Open {server.network_url} on your phone or laptop.", APP_NAME)
         icon.update_menu()
@@ -262,8 +320,10 @@ def run_tray(server: WebServer, telemetry: Telemetry) -> bool:
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Allow phone / other devices", toggle_lan,
                          checked=lambda item: server.lan),
+        pystray.MenuItem(lambda item: f"Network: {server.network_url or 'no network found'}", None,
+                         enabled=False, visible=lambda item: server.lan),
         pystray.MenuItem("Copy network address", copy_network_address,
-                         visible=lambda item: server.lan),
+                         visible=lambda item: bool(server.lan and server.network_url)),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Quit", quit_app),
     )
@@ -288,8 +348,8 @@ def copy_to_clipboard(text: str) -> None:
 
 def run_console(server: WebServer) -> None:
     print(f"{APP_NAME} is running at {server.local_url}")
-    if server.network_url:
-        print(f"On your phone or laptop, open {server.network_url}")
+    for url in server.network_urls:
+        print(f"On your phone or laptop, open {url}")
     print("Close this window or press Ctrl+C to stop.")
     try:
         while True:
@@ -301,14 +361,24 @@ def run_console(server: WebServer) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Live NVIDIA GPU dashboard in your browser.")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"port to use (default {DEFAULT_PORT})")
-    parser.add_argument("--lan", action="store_true", help="allow other devices on your network to view it")
+    parser.add_argument("--lan", action="store_true", default=None,
+                        help="allow other devices on your network to view it (remembered)")
+    parser.add_argument("--local-only", dest="lan", action="store_false",
+                        help="only this PC can view it (remembered)")
     parser.add_argument("--no-browser", action="store_true", help="don't open the browser on start")
     parser.add_argument("--console", action="store_true", help="run without the tray icon")
     args = parser.parse_args()
 
+    settings = load_settings()
+    if args.lan is None:
+        lan = bool(settings.get("lan", False))
+    else:
+        lan = args.lan
+        save_settings(lan=lan)
+
     telemetry = Telemetry()
     telemetry.start()
-    server = WebServer(telemetry, args.port, args.lan)
+    server = WebServer(telemetry, args.port, lan)
     server.start()
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(server.local_url)).start()

@@ -38,7 +38,7 @@ Run `python3 gpu_monitor.py` from a terminal. The machine needs an NVIDIA GPU an
 A GPU icon appears in the system tray, near the clock. Right-click it to:
 
 - **Open dashboard**: this is also what double-clicking the icon does.
-- **Allow phone / other devices**: lets devices on your network open the dashboard. Windows may ask once to allow it through the firewall. Then use **Copy network address** and open that address on your phone.
+- **Allow phone / other devices**: lets devices on your network open the dashboard. Windows may ask once to allow it through the firewall. The app remembers this choice, so it stays on the next time you start it. The address to open on your phone appears in this menu and at the bottom of the dashboard, and **Copy network address** copies it.
 - **Quit**: stops the app.
 
 ### Build a Windows executable
@@ -48,13 +48,15 @@ Run `build_web_exe.bat`. It creates `dist\GPU-Monitor-Web.exe`, a single file th
 ### Options
 
 ```
-python gpu_monitor_web.py [--lan] [--port 8765] [--no-browser] [--console]
+python gpu_monitor_web.py [--lan | --local-only] [--port 8765] [--no-browser] [--console]
 ```
 
-- `--lan`: allow other devices on your network from the start.
+- `--lan` / `--local-only`: turn network access on or off. Like the tray option, this choice is remembered. Without either flag, the app uses your last choice.
 - `--port`: the port to use (default 8765). If it is busy, the next free port is used.
 - `--no-browser`: don't open the browser on start.
 - `--console`: run without the tray icon. This is also used automatically if the tray libraries are missing.
+
+Settings are stored in `%APPDATA%\GPU Monitor\settings.json` (on Linux, `~/.config/gpu-monitor/settings.json`).
 
 The dashboard is served only from your PC. By default it is reachable only on that PC. With network access on, anyone on your network can view the readings, but they can't change anything.
 

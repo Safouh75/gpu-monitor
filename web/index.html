@@ -60,6 +60,7 @@
   .message { grid-column: 1 / -1; }
   .message h2 { font-size: 22px; margin: 0 0 10px; }
   .message p { color: var(--muted); margin: 0; max-width: 680px; white-space: pre-wrap; }
+  #access a { color: inherit; font-weight: 600; }
   footer { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; margin-top: 14px; gap: 12px; flex-wrap: wrap; }
 </style>
 </head>
@@ -92,7 +93,7 @@
 
 <footer>
   <span>Data provided by NVIDIA System Management Interface</span>
-  <span>Served from this PC · no data leaves your network</span>
+  <span id="access">Served from this PC · no data leaves your network</span>
 </footer>
 
 <script>
@@ -286,8 +287,28 @@ function drawHistory(canvas, gpu, history, windowSeconds) {
   ctx.textAlign = "right"; ctx.fillText("Now", right, height);
 }
 
+function renderAccess(access) {
+  const box = $("access");
+  if (!access) return;
+  box.replaceChildren();
+  if (access.lan && access.network && access.network.length) {
+    box.append("On your phone or laptop, open ");
+    access.network.forEach((url, i) => {
+      if (i) box.append(" or ");
+      const link = el("a", null, url.replace(/\/$/, ""));
+      link.href = url;
+      box.append(link);
+    });
+  } else if (access.lan) {
+    box.append(`Open to your network on port ${access.port}, but no network address was found`);
+  } else {
+    box.append("Only this PC can open this page · tick “Allow phone / other devices” in the tray icon to use it on your phone");
+  }
+}
+
 function render(state) {
   latest = state;
+  renderAccess(state.access);
   const main = $("cards"), message = $("message");
   if (!state.ok) {
     for (const card of cards.values()) card.root.remove();
