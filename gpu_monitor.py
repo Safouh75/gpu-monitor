@@ -21,7 +21,7 @@ BLUE = "#3976e8"
 GREEN = "#1c9b71"
 AMBER = "#e5a336"
 RED = "#d85b5b"
-HISTORY_SECONDS = 300
+HISTORY_SECONDS = 15 * 60
 HistorySample = tuple[float, float | None, float | None, float | None, float | None]
 
 
@@ -204,7 +204,7 @@ class GpuMonitor(tk.Tk):
                 y = baseline - (baseline - plot_top) * fraction
                 points.append((x, y))
             GpuMonitor._draw_trace(chart, points, color)
-        chart.create_text(left, height - 2, anchor="sw", text="5 min ago", fill=MUTED,
+        chart.create_text(left, height - 2, anchor="sw", text=f"{HISTORY_SECONDS // 60} min ago", fill=MUTED,
                           font=("Segoe UI", 8))
         chart.create_text(right, height - 2, anchor="se", text="Latest", fill=MUTED,
                           font=("Segoe UI", 8))

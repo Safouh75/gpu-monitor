@@ -162,14 +162,15 @@ function createCard(index) {
   const usage = metricBlock("GPU UTILIZATION");
   metrics.append(temp.root, power.root, memory.root, usage.root);
   const chartBox = el("div");
-  chartBox.append(el("div", "chart-title", "LIVE HISTORY · LAST 5 MIN"));
+  const chartTitle = el("div", "chart-title", "LIVE HISTORY");
+  chartBox.append(chartTitle);
   const canvas = document.createElement("canvas");
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", `History chart for GPU ${index}`);
   chartBox.append(canvas);
   body.append(metrics, chartBox);
   root.append(head, name, body);
-  return { root, util, name, temp, power, memory, usage, canvas };
+  return { root, util, name, temp, power, memory, usage, canvas, chartTitle };
 }
 
 function setMetric(m, value, note, color, fraction) {
@@ -259,6 +260,13 @@ function drawHistory(canvas, gpu, history, windowSeconds) {
       }
     }
 
+    // faint vertical lines every 5 minutes
+    ctx.strokeStyle = grid; ctx.lineWidth = 1;
+    for (let m = 5; m * 60 < windowSeconds; m += 5) {
+      const x = Math.round(right - (right - left) * (m * 60 / windowSeconds)) + .5;
+      ctx.beginPath(); ctx.moveTo(x, plotTop); ctx.lineTo(x, baseline); ctx.stroke();
+    }
+
     // trace, broken wherever a reading is missing
     ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = 2; ctx.lineJoin = "round";
     let run = [];
@@ -283,7 +291,12 @@ function drawHistory(canvas, gpu, history, windowSeconds) {
   });
 
   ctx.fillStyle = muted; ctx.font = `11px ${font}`; ctx.textBaseline = "bottom";
-  ctx.textAlign = "left"; ctx.fillText("5 min ago", left, height);
+  const minutes = Math.round(windowSeconds / 60);
+  ctx.textAlign = "left"; ctx.fillText(`${minutes} min`, left, height);
+  ctx.textAlign = "center";
+  for (let m = 5; m < minutes; m += 5) {
+    ctx.fillText(`${m} min`, right - (right - left) * (m / minutes), height);
+  }
   ctx.textAlign = "right"; ctx.fillText("Now", right, height);
 }
 
@@ -347,7 +360,10 @@ function drawAll() {
   if (!latest || !latest.ok) return;
   for (const gpu of latest.gpus) {
     const card = cards.get(String(gpu.index));
-    if (card) drawHistory(card.canvas, gpu, latest.history[String(gpu.index)] || [], latest.historySeconds || 300);
+    if (!card) continue;
+    const seconds = latest.historySeconds || 900;
+    card.chartTitle.textContent = `LIVE HISTORY · LAST ${Math.round(seconds / 60)} MIN`;
+    drawHistory(card.canvas, gpu, latest.history[String(gpu.index)] || [], seconds);
   }
 }
 

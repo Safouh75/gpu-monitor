@@ -16,6 +16,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import socket
@@ -35,7 +36,7 @@ APP_NAME = "GPU Monitor"
 DEFAULT_PORT = 8765
 PORT_ATTEMPTS = 20
 SAMPLE_SECONDS = 1.0
-HISTORY_SECONDS = 300
+HISTORY_SECONDS = 15 * 60
 
 
 def resource_path(name: str) -> Path:
@@ -98,8 +99,15 @@ def lan_addresses() -> list[str]:
     return sorted(unique, key=rank)
 
 
+def compact(value: float | None, digits: int) -> float | int | None:
+    """Round a reading for the chart so the history stays small to send."""
+    if value is None:
+        return None
+    return round(value) if digits == 0 else round(value, digits)
+
+
 class Telemetry:
-    """Polls nvidia-smi in the background and keeps five minutes of history."""
+    """Polls nvidia-smi in the background and keeps 15 minutes of history."""
 
     def __init__(self) -> None:
         self.executable = find_nvidia_smi()
@@ -158,8 +166,8 @@ class Telemetry:
         now = time.monotonic()
         with self.lock:
             history = {
-                index: [[round(now - t, 2), temp, power,
-                         round(mem, 3) if mem is not None else None, util]
+                index: [[round(now - t, 1), compact(temp, 0), compact(power, 1),
+                         compact(mem, 2), compact(util, 0)]
                         for t, temp, power, mem, util in samples]
                 for index, samples in self.histories.items()
             }
@@ -187,15 +195,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
             state = self.telemetry.snapshot()
             state["access"] = self.access_info()
             body = json.dumps(state, separators=(",", ":")).encode()
-            self._send(200, "application/json", body)
+            self._send(200, "application/json", body, compress=True)
         elif path == "/favicon.ico":
             self._send(204, "text/plain", b"")
         else:
             self._send(404, "text/plain; charset=utf-8", b"Not found")
 
-    def _send(self, status: int, content_type: str, body: bytes) -> None:
+    def _send(self, status: int, content_type: str, body: bytes, compress: bool = False) -> None:
+        gzipped = compress and "gzip" in self.headers.get("Accept-Encoding", "")
+        if gzipped:
+            body = gzip.compress(body, compresslevel=5)
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        if gzipped:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
