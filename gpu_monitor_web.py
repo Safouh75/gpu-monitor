@@ -30,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from gpu_telemetry import find_nvidia_smi, read_gpus
+from llama_telemetry import DEFAULT_URL as DEFAULT_LLAMA_URL, LlamaTelemetry
 
 
 APP_NAME = "GPU Monitor"
@@ -184,6 +185,7 @@ class Telemetry:
 class DashboardHandler(BaseHTTPRequestHandler):
     server_version = "GPUMonitor/1.0"
     telemetry: Telemetry
+    llama: LlamaTelemetry | None = None
     page: bytes
     access_info = staticmethod(lambda: {})
 
@@ -194,6 +196,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif path == "/api/state":
             state = self.telemetry.snapshot()
             state["access"] = self.access_info()
+            state["llama"] = self.llama.snapshot() if self.llama is not None else None
             body = json.dumps(state, separators=(",", ":")).encode()
             self._send(200, "application/json", body, compress=True)
         elif path == "/favicon.ico":
@@ -225,9 +228,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
 class WebServer:
     """Runs the HTTP server on a background thread and can rebind it."""
 
-    def __init__(self, telemetry: Telemetry, port: int, lan: bool) -> None:
+    def __init__(self, telemetry: Telemetry, port: int, lan: bool,
+                 llama: LlamaTelemetry | None = None) -> None:
         handler = type("Handler", (DashboardHandler,), {
             "telemetry": telemetry,
+            "llama": llama,
             "page": resource_path("web/index.html").read_bytes(),
             "access_info": staticmethod(self.access_info),
         })
@@ -379,6 +384,11 @@ def main() -> None:
                         help="allow other devices on your network to view it (remembered)")
     parser.add_argument("--local-only", dest="lan", action="store_false",
                         help="only this PC can view it (remembered)")
+    parser.add_argument("--llama-url", metavar="URL",
+                        help=f"llama.cpp server to read tokens/s from (default {DEFAULT_LLAMA_URL}, "
+                             "remembered); use 'off' to hide the inference panel")
+    parser.add_argument("--llama-api-key", metavar="KEY",
+                        help="API key if llama-server uses --api-key (or set LLAMA_API_KEY)")
     parser.add_argument("--no-browser", action="store_true", help="don't open the browser on start")
     parser.add_argument("--console", action="store_true", help="run without the tray icon")
     args = parser.parse_args()
@@ -390,9 +400,21 @@ def main() -> None:
         lan = args.lan
         save_settings(lan=lan)
 
+    if args.llama_url:
+        save_settings(llama_url=args.llama_url.strip())
+    llama_url = str(settings.get("llama_url", DEFAULT_LLAMA_URL)) if not args.llama_url else args.llama_url.strip()
+    llama = None
+    if llama_url.lower() != "off":
+        if "://" not in llama_url:
+            llama_url = "http://" + llama_url
+        api_key = args.llama_api_key or os.environ.get("LLAMA_API_KEY")
+        llama = LlamaTelemetry(llama_url, api_key, interval=SAMPLE_SECONDS,
+                               history_seconds=HISTORY_SECONDS)
+        llama.start()
+
     telemetry = Telemetry()
     telemetry.start()
-    server = WebServer(telemetry, args.port, lan)
+    server = WebServer(telemetry, args.port, lan, llama)
     server.start()
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(server.local_url)).start()
@@ -402,6 +424,8 @@ def main() -> None:
     finally:
         server.stop()
         telemetry.stop()
+        if llama is not None:
+            llama.stop()
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 Live NVIDIA GPU telemetry from `nvidia-smi`, in two editions:
 
 - **Desktop app** (`gpu_monitor.py`): a Tkinter window with no third-party dependencies.
-- **Web app** (`gpu_monitor_web.py`): a dashboard in your browser, with a system-tray icon. You can also open it from your phone or laptop on the same network.
+- **Web app** (`gpu_monitor_web.py`): a dashboard in your browser, with a system-tray icon. You can also open it from your phone or laptop on the same network. It can also show the live inference speed (tokens per second) of a llama.cpp server.
 
 Both use `gpu_telemetry.py` to read the GPU, so keep it in the same folder.
 
@@ -32,7 +32,7 @@ Run `python3 gpu_monitor.py` from a terminal. The machine needs an NVIDIA GPU an
 ### Run on Windows
 
 1. Install the NVIDIA driver and Python 3.10 or newer.
-2. Keep `gpu_monitor_web.py`, `gpu_telemetry.py`, the `web` folder, `requirements-web.txt` and `run_web_monitor.bat` together.
+2. Keep `gpu_monitor_web.py`, `gpu_telemetry.py`, `llama_telemetry.py`, the `web` folder, `requirements-web.txt` and `run_web_monitor.bat` together.
 3. Double-click `run_web_monitor.bat`. It installs the two tray libraries (`pystray`, `Pillow`) the first time, then opens the dashboard in your browser.
 
 A GPU icon appears in the system tray, near the clock. Right-click it to:
@@ -41,6 +41,24 @@ A GPU icon appears in the system tray, near the clock. Right-click it to:
 - **Allow phone / other devices**: lets devices on your network open the dashboard. Windows may ask once to allow it through the firewall. The app remembers this choice, so it stays on the next time you start it. The address to open on your phone appears in this menu and at the bottom of the dashboard, and **Copy network address** copies it.
 - **Quit**: stops the app.
 
+### llama.cpp inference speed
+
+If you run models with llama.cpp's `llama-server`, the dashboard shows a **llama.cpp inference** panel at the top:
+
+- **Live tokens/s** while a model is writing an answer, updated every second. If several requests run at once, the panel shows their combined speed.
+- **The speed of the last answer** when the model is idle.
+- A 15-minute speed chart, the model name, and whether the model is idle, reading a prompt or generating.
+
+It works with a normal `llama-server` setup and needs no changes. GPU Monitor reads llama-server's `/slots` endpoint, which is on by default. For the most exact "last answer" figure, also start llama-server with `--metrics`. Without it, that figure is estimated from the live readings.
+
+GPU Monitor looks for llama-server at `http://127.0.0.1:8080`, its default address. If yours uses another port or runs on another PC, start GPU Monitor once with, for example:
+
+```
+python gpu_monitor_web.py --llama-url http://127.0.0.1:8081
+```
+
+The address is remembered. If llama-server uses `--api-key`, pass the same key with `--llama-api-key KEY`, or set the `LLAMA_API_KEY` environment variable (the key is not saved). To hide the panel, use `--llama-url off`.
+
 ### Build a Windows executable
 
 Run `build_web_exe.bat`. It creates `dist\GPU-Monitor-Web.exe`, a single file that includes the web page and the tray icon. The target PC still needs the NVIDIA driver.
@@ -48,10 +66,11 @@ Run `build_web_exe.bat`. It creates `dist\GPU-Monitor-Web.exe`, a single file th
 ### Options
 
 ```
-python gpu_monitor_web.py [--lan | --local-only] [--port 8765] [--no-browser] [--console]
+python gpu_monitor_web.py [--lan | --local-only] [--port 8765] [--llama-url URL] [--llama-api-key KEY] [--no-browser] [--console]
 ```
 
 - `--lan` / `--local-only`: turn network access on or off. Like the tray option, this choice is remembered. Without either flag, the app uses your last choice.
+- `--llama-url`: the llama.cpp server to read tokens/s from (remembered), or `off`. `--llama-api-key` passes its API key.
 - `--port`: the port to use (default 8765). If it is busy, the next free port is used.
 - `--no-browser`: don't open the browser on start.
 - `--console`: run without the tray icon. This is also used automatically if the tray libraries are missing.

@@ -8,14 +8,14 @@
   :root {
     --bg: #f3f6fb; --card: #ffffff; --ink: #17243a; --muted: #708098;
     --line: #e9edf4; --plot: #fafbfd; --trough: #edf1f7;
-    --blue: #3976e8; --green: #1c9b71; --amber: #e5a336; --red: #d85b5b; --temp: #b55d16;
+    --blue: #3976e8; --green: #1c9b71; --amber: #e5a336; --red: #d85b5b; --temp: #b55d16; --violet: #7b5be0;
     --shadow: 0 1px 2px rgba(23, 36, 58, .05), 0 6px 20px rgba(23, 36, 58, .05);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #0f1520; --card: #172031; --ink: #e6ecf5; --muted: #8b99ae;
       --line: #243047; --plot: #131b2a; --trough: #24304a;
-      --blue: #5b8ff0; --green: #2fb889; --amber: #eab04d; --red: #e26d6d; --temp: #e08a46;
+      --blue: #5b8ff0; --green: #2fb889; --amber: #eab04d; --red: #e26d6d; --temp: #e08a46; --violet: #a08cf5;
       --shadow: none;
     }
   }
@@ -58,6 +58,18 @@
   .chart-title { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .05em; margin-bottom: 4px; }
   canvas { width: 100%; height: 340px; display: block; }
   .message { grid-column: 1 / -1; }
+  .llama { margin-bottom: 16px; display: grid; grid-template-columns: minmax(200px, 260px) 1fr; gap: 20px; align-items: center; }
+  .llama[hidden] { display: none; }
+  .llama .value { font-size: 30px; }
+  .llama .value small { font-size: 15px; font-weight: 600; color: var(--muted); margin-left: 4px; }
+  .llama-model { font-size: 13px; font-weight: 600; margin-top: 6px; word-break: break-all; }
+  .llama canvas { height: 130px; }
+  .llama.offline { display: block; padding: 14px 22px; }
+  .llama.offline .llama-chart, .llama.offline .value, .llama.offline .llama-model { display: none; }
+  .pill { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 2px 8px;
+          border-radius: 999px; background: var(--trough); color: var(--muted); margin-left: 8px; vertical-align: 1px; }
+  .pill.on { background: color-mix(in srgb, var(--violet) 18%, transparent); color: var(--violet); }
+  @media (max-width: 620px) { .llama { grid-template-columns: 1fr; } }
   .message h2 { font-size: 22px; margin: 0 0 10px; }
   .message p { color: var(--muted); margin: 0; max-width: 680px; white-space: pre-wrap; }
   #access a { color: inherit; font-weight: 600; }
@@ -83,6 +95,19 @@
   <div class="status-left"><span class="dot" id="dot"></span><span id="status">Looking for NVIDIA GPU…</span></div>
   <span class="muted" id="updated">Waiting for first reading</span>
 </div>
+
+<section class="card llama" id="llama" hidden>
+  <div>
+    <div class="label">LLAMA.CPP INFERENCE<span class="pill" id="llama-state">—</span></div>
+    <div class="value" id="llama-tps">—</div>
+    <div class="note" id="llama-note"></div>
+    <div class="llama-model" id="llama-model"></div>
+  </div>
+  <div class="llama-chart">
+    <div class="chart-title" id="llama-title">GENERATION SPEED</div>
+    <canvas id="llama-canvas" role="img" aria-label="Inference speed history"></canvas>
+  </div>
+</section>
 
 <main id="cards">
   <section class="card message" id="message">
@@ -214,7 +239,7 @@ function seriesFor(gpu, history) {
   ];
 }
 
-function drawHistory(canvas, gpu, history, windowSeconds) {
+function drawHistory(canvas, series, history, windowSeconds) {
   const dpr = window.devicePixelRatio || 1;
   const width = canvas.clientWidth, height = canvas.clientHeight;
   if (!width || !height) return;
@@ -226,7 +251,6 @@ function drawHistory(canvas, gpu, history, windowSeconds) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
 
-  const series = seriesFor(gpu, history);
   const left = 58, right = width - 4, footer = 18;
   const lane = (height - footer) / series.length;
   const muted = css("--muted"), grid = css("--line"), plotBg = css("--plot");
@@ -322,6 +346,7 @@ function renderAccess(access) {
 function render(state) {
   latest = state;
   renderAccess(state.access);
+  renderLlama(state.llama);
   const main = $("cards"), message = $("message");
   if (!state.ok) {
     for (const card of cards.values()) card.root.remove();
@@ -356,14 +381,71 @@ function render(state) {
   $("updated").textContent = `Updated ${new Date().toLocaleTimeString()}`;
 }
 
+function niceCeiling(value) {
+  const steps = [10, 20, 25, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300, 400, 500, 750, 1000];
+  for (const step of steps) if (value <= step) return step;
+  return Math.ceil(value / 500) * 500;
+}
+
+function drawLlama() {
+  const llama = latest && latest.llama;
+  if (!llama || $("llama").classList.contains("offline")) return;
+  const seconds = latest.historySeconds || 900;
+  $("llama-title").textContent = `GENERATION SPEED · LAST ${Math.round(seconds / 60)} MIN`;
+  const peak = Math.max(0, ...llama.history.map((s) => s[1] || 0));
+  drawHistory($("llama-canvas"), [
+    { label: "Tokens per second", unit: "tok/s", color: css("--violet"), ceiling: niceCeiling(Math.max(peak * 1.1, 10)),
+      i: 1, digits: 0, nowDigits: 1 },
+  ], llama.history, seconds);
+}
+
+function renderLlama(llama) {
+  const box = $("llama");
+  if (!llama) { box.hidden = true; return; }
+  box.hidden = false;
+  const offline = ["offline", "error", "connecting"].includes(llama.state);
+  box.classList.toggle("offline", offline);
+  const pill = $("llama-state");
+  const labels = { generating: "GENERATING", prompt: "READING PROMPT", idle: "IDLE", loading: "LOADING MODEL",
+                   offline: "NOT CONNECTED", error: "PROBLEM", connecting: "CONNECTING" };
+  pill.textContent = labels[llama.state] || llama.state.toUpperCase();
+  pill.className = llama.state === "generating" || llama.state === "prompt" ? "pill on" : "pill";
+
+  const tps = $("llama-tps");
+  tps.replaceChildren();
+  const live = llama.state === "generating" ? llama.tps : null;
+  const shown = live != null ? live : llama.lastRequestTps;
+  tps.append(shown != null ? Number(shown).toFixed(1) : "—");
+  const unit = el("small", null, "tok/s");
+  tps.append(unit);
+
+  let note;
+  if (offline) {
+    note = `${llama.error || "Not connected"}. Start llama-server, or point GPU Monitor at it with --llama-url.`;
+  } else if (llama.state === "generating") {
+    note = llama.activeSlots > 1 ? `Live · ${llama.activeSlots} requests at once (combined speed)` : "Live generation speed";
+  } else if (llama.state === "prompt") {
+    note = "Reading the prompt… speed appears once it starts answering";
+  } else if (llama.state === "loading") {
+    note = "llama.cpp is loading a model";
+  } else {
+    note = llama.lastRequestTps != null ? "Idle · speed of the last answer" : "Idle · waiting for a request";
+  }
+  $("llama-note").textContent = note;
+  $("llama-model").textContent = llama.model || "";
+  drawLlama();
+}
+
 function drawAll() {
+  drawLlama();
   if (!latest || !latest.ok) return;
   for (const gpu of latest.gpus) {
     const card = cards.get(String(gpu.index));
     if (!card) continue;
     const seconds = latest.historySeconds || 900;
     card.chartTitle.textContent = `LIVE HISTORY · LAST ${Math.round(seconds / 60)} MIN`;
-    drawHistory(card.canvas, gpu, latest.history[String(gpu.index)] || [], seconds);
+    const history = latest.history[String(gpu.index)] || [];
+    drawHistory(card.canvas, seriesFor(gpu, history), history, seconds);
   }
 }
 
