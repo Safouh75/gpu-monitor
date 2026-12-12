@@ -60,6 +60,8 @@
   .message { grid-column: 1 / -1; }
   .llama { margin-bottom: 16px; display: grid; grid-template-columns: minmax(200px, 260px) 1fr; gap: 20px; align-items: center; }
   .llama[hidden] { display: none; }
+  .llama .label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  .llama .pill { margin-left: 0; }
   .llama .value { font-size: 30px; }
   .llama .value small { font-size: 15px; font-weight: 600; color: var(--muted); margin-left: 4px; }
   .llama-model { font-size: 13px; font-weight: 600; margin-top: 6px; word-break: break-all; }
@@ -98,7 +100,7 @@
 
 <section class="card llama" id="llama" hidden>
   <div>
-    <div class="label">LLAMA.CPP INFERENCE<span class="pill" id="llama-state">—</span></div>
+    <div class="label"><span id="llama-name">INFERENCE</span><span class="pill" id="llama-state">—</span></div>
     <div class="value" id="llama-tps">—</div>
     <div class="note" id="llama-note"></div>
     <div class="llama-model" id="llama-model"></div>
@@ -403,11 +405,14 @@ function renderLlama(llama) {
   const box = $("llama");
   if (!llama) { box.hidden = true; return; }
   box.hidden = false;
-  const offline = ["offline", "error", "connecting"].includes(llama.state);
+  const offline = ["offline", "error", "connecting", "needkey", "nomodel"].includes(llama.state);
+  $("llama-name").textContent = llama.state === "offline" && llama.auto
+    ? "INFERENCE SPEED" : `${(llama.backend || "llama.cpp").toUpperCase()} · INFERENCE`;
   box.classList.toggle("offline", offline);
   const pill = $("llama-state");
   const labels = { generating: "GENERATING", prompt: "READING PROMPT", idle: "IDLE", loading: "LOADING MODEL",
-                   offline: "NOT CONNECTED", error: "PROBLEM", connecting: "CONNECTING" };
+                   offline: "NOT CONNECTED", error: "PROBLEM", connecting: "CONNECTING",
+                   needkey: "API KEY NEEDED", nomodel: "NO MODEL LOADED" };
   pill.textContent = labels[llama.state] || llama.state.toUpperCase();
   pill.className = llama.state === "generating" || llama.state === "prompt" ? "pill on" : "pill";
 
@@ -420,14 +425,19 @@ function renderLlama(llama) {
   tps.append(unit);
 
   let note;
-  if (offline) {
-    note = `${llama.error || "Not connected"}. Start llama-server, or point GPU Monitor at it with --llama-url.`;
+  if (llama.state === "offline") {
+    note = `${llama.error || "Not connected"}. Start llama.cpp or Unsloth Studio, or set its address: ` +
+           "right-click the GPU Monitor tray icon → Inference server…";
+  } else if (llama.state === "nomodel") {
+    note = `${llama.error}. Load a model to see its speed here.`;
+  } else if (offline) {
+    note = `${llama.error || "Connecting…"}.`;
   } else if (llama.state === "generating") {
     note = llama.activeSlots > 1 ? `Live · ${llama.activeSlots} requests at once (combined speed)` : "Live generation speed";
   } else if (llama.state === "prompt") {
     note = "Reading the prompt… speed appears once it starts answering";
   } else if (llama.state === "loading") {
-    note = "llama.cpp is loading a model";
+    note = `${llama.backend || "llama.cpp"} is loading a model`;
   } else {
     note = llama.lastRequestTps != null ? "Idle · speed of the last answer" : "Idle · waiting for a request";
   }

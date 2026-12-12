@@ -1,4 +1,4 @@
-"""Live inference speed (tokens per second) from a llama.cpp server.
+"""Live inference speed (tokens per second) from llama.cpp or Unsloth Studio.
 
 llama-server's GET /slots endpoint (on by default) reports, for each slot,
 whether it is busy and how many tokens it has generated so far for the current
@@ -7,6 +7,11 @@ figure, even in the middle of a long answer.
 
 If llama-server was started with --metrics, GET /metrics is also read to get
 the exact average speed of each finished request.
+
+Unsloth Studio runs llama-server on a random, key-protected port, but passes
+/slots and /metrics through its own port (8888 or 8000) to callers that send
+an Unsloth API key (Authorization: Bearer sk-unsloth-...). With the address set
+to "auto", the common llama-server and Unsloth Studio ports are tried in turn.
 """
 
 from __future__ import annotations
@@ -19,7 +24,10 @@ import urllib.request
 from collections import deque
 
 
-DEFAULT_URL = "http://127.0.0.1:8080"
+DEFAULT_URL = "auto"
+AUTO_CANDIDATES = ("http://127.0.0.1:8080", "http://127.0.0.1:8888", "http://127.0.0.1:8000")
+UNSLOTH_KEY_HELP = ("In Unsloth, open Settings → API and create a key, then right-click the "
+                    "GPU Monitor tray icon, choose “Inference server…” and paste it")
 REQUEST_TIMEOUT = 1.5
 MODEL_REFRESH_SECONDS = 30
 # Speed of the last request is kept on screen this long after it finishes.
@@ -65,7 +73,11 @@ class LlamaTelemetry:
 
     def __init__(self, url: str = DEFAULT_URL, api_key: str | None = None,
                  interval: float = 1.0, history_seconds: int = 900) -> None:
-        self.url = url.rstrip("/")
+        self.configured = (url or DEFAULT_URL).strip().rstrip("/") or DEFAULT_URL
+        if not self.auto and self.configured.lower() != "off" and "://" not in self.configured:
+            self.configured = "http://" + self.configured
+        self.url: str | None = None if self.configured.lower() in ("auto", "off") else self.configured
+        self.backend = "llama.cpp"    # or "Unsloth Studio"
         self.api_key = api_key or None
         self.interval = interval
         self.history_seconds = history_seconds
@@ -90,6 +102,32 @@ class LlamaTelemetry:
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._run, name="llama", daemon=True)
 
+    @property
+    def auto(self) -> bool:
+        return self.configured.lower() == "auto"
+
+    @property
+    def disabled(self) -> bool:
+        return self.configured.lower() == "off"
+
+    def reconfigure(self, url: str | None, api_key: str | None) -> None:
+        """Change the address and/or key while running (from the tray dialog)."""
+        with self.lock:
+            self.configured = (url or DEFAULT_URL).strip().rstrip("/") or DEFAULT_URL
+            if not self.auto and "://" not in self.configured:
+                self.configured = "http://" + self.configured
+            self.api_key = api_key or None
+            self.url = None if self.auto or self.disabled else self.configured
+            self.backend = "llama.cpp"
+            self.state, self.error = "connecting", None
+            self.model = None
+            self.metrics_enabled = None
+            self._previous.clear()
+            self._previous_time = None
+            self._previous_metrics = None
+            self._tasks.clear()
+            self._model_checked = 0.0
+
     # -- lifecycle -----------------------------------------------------------
     def start(self) -> None:
         self.thread.start()
@@ -108,9 +146,10 @@ class LlamaTelemetry:
             self.stop_event.wait(max(0.1, self.interval - (time.monotonic() - started)))
 
     # -- HTTP ----------------------------------------------------------------
-    def _get(self, path: str) -> tuple[int, bytes]:
-        request = urllib.request.Request(self.url + path, headers={"Accept": "application/json"})
-        if self.api_key:
+    def _get(self, path: str, base: str | None = None, auth: bool = True) -> tuple[int, bytes]:
+        request = urllib.request.Request((base or self.url or "") + path,
+                                         headers={"Accept": "application/json"})
+        if auth and self.api_key:
             request.add_header("Authorization", f"Bearer {self.api_key}")
         try:
             with self.opener.open(request, timeout=REQUEST_TIMEOUT) as response:
@@ -119,26 +158,79 @@ class LlamaTelemetry:
             return exc.code, exc.read()
 
     # -- sampling ------------------------------------------------------------
+    def _detect_backend(self, base: str) -> str:
+        """Unsloth Studio is a FastAPI app; its OpenAPI schema names it."""
+        try:
+            status, body = self._get("/openapi.json", base, auth=False)
+            if status == 200 and b"unsloth" in body[:200000].lower():
+                return "Unsloth Studio"
+        except (OSError, ValueError):
+            pass
+        return "llama.cpp"
+
+    def _discover(self) -> str | None:
+        """Find a llama-server or Unsloth Studio on the usual local ports."""
+        for base in AUTO_CANDIDATES:
+            try:
+                status, _ = self._get("/slots", base)
+            except (OSError, ValueError):
+                continue
+            backend = self._detect_backend(base)
+            # 200 = slots, 401/403 = needs a key, 503 = no model yet.
+            # 404 counts only for Unsloth (an older Studio without forwarding).
+            if status in (200, 401, 403, 503) or (status == 404 and backend == "Unsloth Studio"):
+                with self.lock:
+                    self.url, self.backend = base, backend
+                return base
+        return None
+
     def sample(self) -> None:
         now = time.monotonic()
+        if self.disabled:
+            return
+        if self.url is None:
+            if self._discover() is None:
+                self._record(now, "offline", None,
+                             "No llama.cpp server or Unsloth Studio found on this PC "
+                             "(looked at ports 8080, 8888 and 8000)")
+                return
+        elif self.backend == "llama.cpp" and self.state == "connecting":
+            self.backend = self._detect_backend(self.url)
+
+        unsloth = self.backend == "Unsloth Studio"
         try:
             status, body = self._get("/slots")
         except (OSError, ValueError) as exc:
-            self._record(now, "offline", None, f"No llama.cpp server at {self.url} ({_reason(exc)})")
+            self._record(now, "offline", None, f"No {self.backend} at {self.url} ({_reason(exc)})")
             self._previous.clear()
             self._previous_time = None
+            if self.auto:
+                self.url = None          # look again next time
             return
 
         if status == 503:
-            self._record(now, "loading", None, "llama.cpp is loading a model")
+            if unsloth:
+                self._record(now, "nomodel", None, "No model is loaded in Unsloth Studio")
+            else:
+                self._record(now, "loading", None, "llama.cpp is loading a model")
             return
         if status in (401, 403):
-            self._record(now, "error", None,
-                         "llama.cpp needs an API key. Start GPU Monitor with --llama-api-key.")
+            if unsloth and self.api_key:
+                message = f"Unsloth Studio didn't accept the API key. {UNSLOTH_KEY_HELP}"
+            elif unsloth:
+                message = f"Unsloth Studio needs an API key to share speed data. {UNSLOTH_KEY_HELP}"
+            else:
+                message = ("llama-server needs its API key. Right-click the GPU Monitor tray icon, "
+                           "choose “Inference server…” and paste it")
+            self._record(now, "needkey", None, message)
             return
         if status == 501 or status == 404:
-            self._record(now, "error", None,
-                         "llama.cpp's /slots endpoint is turned off. Start llama-server without --no-slots.")
+            if unsloth:
+                message = ("This version of Unsloth Studio doesn't share speed data yet. "
+                           "Update Unsloth to the latest version")
+            else:
+                message = "llama-server's /slots endpoint is turned off. Start it without --no-slots"
+            self._record(now, "error", None, message)
             return
         if status != 200:
             self._record(now, "error", None, f"llama.cpp answered HTTP {status}")
@@ -237,9 +329,11 @@ class LlamaTelemetry:
         try:
             status, body = self._get("/v1/models")
             if status == 200:
-                data = json.loads(body).get("data") or []
-                if data and isinstance(data[0], dict) and data[0].get("id"):
-                    model = str(data[0]["id"])
+                data = [m for m in (json.loads(body).get("data") or []) if isinstance(m, dict)]
+                # Unsloth lists every model and marks the active one as loaded.
+                loaded = [m for m in data if m.get("loaded")] or ([] if any("loaded" in m for m in data) else data)
+                if loaded and loaded[0].get("id"):
+                    model = str(loaded[0]["id"])
                     # Show the file name, not the full path, for GGUF paths.
                     model = model.replace("\\", "/").rsplit("/", 1)[-1]
                     with self.lock:
@@ -252,7 +346,7 @@ class LlamaTelemetry:
             self.state = state
             self.error = error
             self.tokens_per_second = speed
-            if state in ("offline", "loading", "error"):
+            if state not in ("idle", "prompt", "generating"):
                 self.active_slots = 0
             self.history.append((now, speed))
             while self.history and self.history[0][0] < now - self.history_seconds:
@@ -265,7 +359,10 @@ class LlamaTelemetry:
             if self.last_request_at is not None and now - self.last_request_at > LAST_REQUEST_SECONDS:
                 last = None
             return {
-                "url": self.url,
+                "url": self.url or "",
+                "backend": self.backend,
+                "auto": self.auto,
+                "hasKey": bool(self.api_key),
                 "state": self.state,
                 "error": self.error,
                 "tps": round(self.tokens_per_second, 1) if self.tokens_per_second is not None else None,

@@ -196,7 +196,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif path == "/api/state":
             state = self.telemetry.snapshot()
             state["access"] = self.access_info()
-            state["llama"] = self.llama.snapshot() if self.llama is not None else None
+            state["llama"] = (self.llama.snapshot()
+                              if self.llama is not None and not self.llama.disabled else None)
             body = json.dumps(state, separators=(",", ":")).encode()
             self._send(200, "application/json", body, compress=True)
         elif path == "/favicon.ico":
@@ -303,7 +304,58 @@ def make_icon_image():
     return image
 
 
-def run_tray(server: WebServer, telemetry: Telemetry) -> bool:
+def inference_dialog(llama: LlamaTelemetry) -> None:
+    """Small window to set the llama.cpp / Unsloth Studio address and API key."""
+    import tkinter as tk
+    from tkinter import ttk
+
+    root = tk.Tk()
+    root.title(f"{APP_NAME} · Inference server")
+    root.resizable(False, False)
+    root.attributes("-topmost", True)
+    frame = ttk.Frame(root, padding=16)
+    frame.grid()
+    wrap = 420
+
+    ttk.Label(frame, text="Address", font=("Segoe UI", 10, "bold")).grid(row=0, column=0, sticky="w")
+    address = tk.StringVar(value=llama.configured)
+    ttk.Entry(frame, textvariable=address, width=52).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 2))
+    ttk.Label(frame, wraplength=wrap, foreground="#708098", justify="left",
+              text="Leave as “auto” to find llama.cpp (port 8080) or Unsloth Studio (port 8888 or 8000) "
+                   "on this PC. Or type an address such as http://127.0.0.1:8888. "
+                   "Type “off” to hide the inference panel.").grid(row=2, column=0, columnspan=2, sticky="w")
+
+    ttk.Label(frame, text="API key", font=("Segoe UI", 10, "bold")).grid(row=3, column=0, sticky="w", pady=(14, 0))
+    key = tk.StringVar(value=llama.api_key or "")
+    key_entry = ttk.Entry(frame, textvariable=key, width=52, show="•")
+    key_entry.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(2, 2))
+    show = tk.BooleanVar(value=False)
+    ttk.Checkbutton(frame, text="Show key", variable=show,
+                    command=lambda: key_entry.configure(show="" if show.get() else "•")).grid(row=5, column=0, sticky="w")
+    ttk.Label(frame, wraplength=wrap, foreground="#708098", justify="left",
+              text="Unsloth Studio needs one: in Unsloth, open Settings → API, create a key "
+                   "(it starts with sk-unsloth-) and paste it here. A plain llama-server needs one only "
+                   "if you started it with --api-key. The key is saved on this PC.").grid(
+        row=6, column=0, columnspan=2, sticky="w")
+
+    def save() -> None:
+        url = address.get().strip() or "auto"
+        api_key = key.get().strip() or None
+        save_settings(llama_url=url, llama_api_key=api_key)
+        llama.reconfigure(url, api_key)
+        root.destroy()
+
+    buttons = ttk.Frame(frame)
+    buttons.grid(row=7, column=0, columnspan=2, sticky="e", pady=(16, 0))
+    ttk.Button(buttons, text="Cancel", command=root.destroy).pack(side="right")
+    ttk.Button(buttons, text="Save", command=save).pack(side="right", padx=(0, 8))
+    root.bind("<Return>", lambda _e: save())
+    root.bind("<Escape>", lambda _e: root.destroy())
+    root.after(100, lambda: (root.focus_force(), key_entry.focus_set() if not key.get() else None))
+    root.mainloop()
+
+
+def run_tray(server: WebServer, telemetry: Telemetry, llama: LlamaTelemetry | None = None) -> bool:
     """Run the tray icon. Returns False if the tray libraries are missing."""
     try:
         import pystray
@@ -330,6 +382,23 @@ def run_tray(server: WebServer, telemetry: Telemetry) -> bool:
             copy_to_clipboard(url)
             icon.notify(f"Copied {url}", APP_NAME)
 
+    dialog_open = threading.Event()
+
+    def open_inference_dialog(icon, item) -> None:
+        if llama is None or dialog_open.is_set():
+            return
+
+        def run() -> None:
+            dialog_open.set()
+            try:
+                inference_dialog(llama)
+            except Exception as exc:  # tkinter missing or no display
+                icon.notify(f"Could not open the settings window: {exc}", APP_NAME)
+            finally:
+                dialog_open.clear()
+
+        threading.Thread(target=run, name="inference-dialog", daemon=True).start()
+
     def quit_app(icon, item) -> None:
         icon.stop()
 
@@ -343,6 +412,8 @@ def run_tray(server: WebServer, telemetry: Telemetry) -> bool:
                          enabled=False, visible=lambda item: server.lan),
         pystray.MenuItem("Copy network address", copy_network_address,
                          visible=lambda item: bool(server.lan and server.network_url)),
+        pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Inference server…", open_inference_dialog, visible=lambda item: llama is not None),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Quit", quit_app),
     )
@@ -385,10 +456,10 @@ def main() -> None:
     parser.add_argument("--local-only", dest="lan", action="store_false",
                         help="only this PC can view it (remembered)")
     parser.add_argument("--llama-url", metavar="URL",
-                        help=f"llama.cpp server to read tokens/s from (default {DEFAULT_LLAMA_URL}, "
-                             "remembered); use 'off' to hide the inference panel")
+                        help="llama.cpp or Unsloth Studio address to read tokens/s from "
+                             f"(default {DEFAULT_LLAMA_URL}, remembered); 'off' hides the inference panel")
     parser.add_argument("--llama-api-key", metavar="KEY",
-                        help="API key if llama-server uses --api-key (or set LLAMA_API_KEY)")
+                        help="Unsloth API key (sk-unsloth-...) or llama-server --api-key (remembered)")
     parser.add_argument("--no-browser", action="store_true", help="don't open the browser on start")
     parser.add_argument("--console", action="store_true", help="run without the tray icon")
     args = parser.parse_args()
@@ -402,15 +473,14 @@ def main() -> None:
 
     if args.llama_url:
         save_settings(llama_url=args.llama_url.strip())
-    llama_url = str(settings.get("llama_url", DEFAULT_LLAMA_URL)) if not args.llama_url else args.llama_url.strip()
-    llama = None
-    if llama_url.lower() != "off":
-        if "://" not in llama_url:
-            llama_url = "http://" + llama_url
-        api_key = args.llama_api_key or os.environ.get("LLAMA_API_KEY")
-        llama = LlamaTelemetry(llama_url, api_key, interval=SAMPLE_SECONDS,
-                               history_seconds=HISTORY_SECONDS)
-        llama.start()
+    if args.llama_api_key:
+        save_settings(llama_api_key=args.llama_api_key.strip())
+    llama_url = args.llama_url.strip() if args.llama_url else str(settings.get("llama_url") or DEFAULT_LLAMA_URL)
+    api_key = (args.llama_api_key or settings.get("llama_api_key")
+               or os.environ.get("UNSLOTH_API_KEY") or os.environ.get("LLAMA_API_KEY"))
+    llama = LlamaTelemetry(llama_url, str(api_key) if api_key else None,
+                           interval=SAMPLE_SECONDS, history_seconds=HISTORY_SECONDS)
+    llama.start()
 
     telemetry = Telemetry()
     telemetry.start()
@@ -419,13 +489,12 @@ def main() -> None:
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(server.local_url)).start()
     try:
-        if args.console or not run_tray(server, telemetry):
+        if args.console or not run_tray(server, telemetry, llama):
             run_console(server)
     finally:
         server.stop()
         telemetry.stop()
-        if llama is not None:
-            llama.stop()
+        llama.stop()
 
 
 if __name__ == "__main__":
