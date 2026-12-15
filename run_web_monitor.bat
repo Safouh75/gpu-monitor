@@ -9,10 +9,10 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo Checking tray icon libraries...
+echo Checking helper libraries (tray icon, system stats)...
 py -3 -m pip install --quiet --disable-pip-version-check -r requirements-web.txt
 if errorlevel 1 (
-    echo Could not install the tray libraries. Starting in console mode instead.
+    echo Could not install the helper libraries. Starting in console mode instead.
     py -3 gpu_monitor_web.py --console
     pause
     exit /b 0

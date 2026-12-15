@@ -31,6 +31,7 @@ from pathlib import Path
 
 from gpu_telemetry import find_nvidia_smi, read_gpus
 from llama_telemetry import DEFAULT_URL as DEFAULT_LLAMA_URL, LlamaTelemetry
+from system_telemetry import SystemTelemetry
 
 
 APP_NAME = "GPU Monitor"
@@ -186,6 +187,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     server_version = "GPUMonitor/1.0"
     telemetry: Telemetry
     llama: LlamaTelemetry | None = None
+    system: SystemTelemetry | None = None
     page: bytes
     access_info = staticmethod(lambda: {})
 
@@ -196,6 +198,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif path == "/api/state":
             state = self.telemetry.snapshot()
             state["access"] = self.access_info()
+            state["system"] = self.system.snapshot() if self.system is not None else None
             state["llama"] = (self.llama.snapshot()
                               if self.llama is not None and not self.llama.disabled else None)
             body = json.dumps(state, separators=(",", ":")).encode()
@@ -230,10 +233,12 @@ class WebServer:
     """Runs the HTTP server on a background thread and can rebind it."""
 
     def __init__(self, telemetry: Telemetry, port: int, lan: bool,
-                 llama: LlamaTelemetry | None = None) -> None:
+                 llama: LlamaTelemetry | None = None,
+                 system: SystemTelemetry | None = None) -> None:
         handler = type("Handler", (DashboardHandler,), {
             "telemetry": telemetry,
             "llama": llama,
+            "system": system,
             "page": resource_path("web/index.html").read_bytes(),
             "access_info": staticmethod(self.access_info),
         })
@@ -482,9 +487,12 @@ def main() -> None:
                            interval=SAMPLE_SECONDS, history_seconds=HISTORY_SECONDS)
     llama.start()
 
+    system = SystemTelemetry(interval=SAMPLE_SECONDS, history_seconds=HISTORY_SECONDS)
+    system.start()
+
     telemetry = Telemetry()
     telemetry.start()
-    server = WebServer(telemetry, args.port, lan, llama)
+    server = WebServer(telemetry, args.port, lan, llama, system)
     server.start()
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(server.local_url)).start()
@@ -495,6 +503,7 @@ def main() -> None:
         server.stop()
         telemetry.stop()
         llama.stop()
+        system.stop()
 
 
 if __name__ == "__main__":

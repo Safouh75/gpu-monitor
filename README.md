@@ -3,7 +3,7 @@
 Live NVIDIA GPU telemetry from `nvidia-smi`, in two editions:
 
 - **Desktop app** (`gpu_monitor.py`): a Tkinter window with no third-party dependencies.
-- **Web app** (`gpu_monitor_web.py`): a dashboard in your browser, with a system-tray icon. You can also open it from your phone or laptop on the same network. It can also show the live inference speed (tokens per second) of models running in Unsloth Studio or llama.cpp.
+- **Web app** (`gpu_monitor_web.py`): a dashboard in your browser, with a system-tray icon. You can also open it from your phone or laptop on the same network. It also shows CPU, memory and disk activity (IOPS), and the live inference speed (tokens per second) of models running in Unsloth Studio or llama.cpp.
 
 Both use `gpu_telemetry.py` to read the GPU, so keep it in the same folder.
 
@@ -32,8 +32,8 @@ Run `python3 gpu_monitor.py` from a terminal. The machine needs an NVIDIA GPU an
 ### Run on Windows
 
 1. Install the NVIDIA driver and Python 3.10 or newer.
-2. Keep `gpu_monitor_web.py`, `gpu_telemetry.py`, `llama_telemetry.py`, the `web` folder, `requirements-web.txt` and `run_web_monitor.bat` together.
-3. Double-click `run_web_monitor.bat`. It installs the two tray libraries (`pystray`, `Pillow`) the first time, then opens the dashboard in your browser.
+2. Keep `gpu_monitor_web.py`, `gpu_telemetry.py`, `llama_telemetry.py`, `system_telemetry.py`, the `web` folder, `requirements-web.txt` and `run_web_monitor.bat` together.
+3. Double-click `run_web_monitor.bat`. The first time, it installs three small libraries: `pystray` and `Pillow` for the tray icon, and `psutil` for CPU, memory and disk stats. Then it opens the dashboard in your browser.
 
 A GPU icon appears in the system tray, near the clock. Right-click it to:
 
@@ -41,6 +41,16 @@ A GPU icon appears in the system tray, near the clock. Right-click it to:
 - **Inference server…**: set the Unsloth API key or the llama.cpp address for the inference panel.
 - **Allow phone / other devices**: lets devices on your network open the dashboard. Windows may ask once to allow it through the firewall. The app remembers this choice, so it stays on the next time you start it. The address to open on your phone appears in this menu and at the bottom of the dashboard, and **Copy network address** copies it.
 - **Quit**: stops the app.
+
+### CPU, memory and disk
+
+A **System** card shows:
+
+- **CPU**: total load, the busiest core and the clock speed.
+- **Memory**: used / total RAM in GB, and page-file use.
+- **Disk activity**: IOPS (read and write operations per second), totalled across all drives, plus read and write speed in MB/s.
+
+It also has 15-minute charts like the GPU cards, with separate read and write lines for disk IOPS. Windows doesn't make CPU temperature available to normal programs, so it isn't shown.
 
 ### Inference speed (Unsloth Studio or llama.cpp)
 

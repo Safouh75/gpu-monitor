@@ -58,6 +58,8 @@
   .chart-title { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .05em; margin-bottom: 4px; }
   canvas { width: 100%; height: 340px; display: block; }
   .message { grid-column: 1 / -1; }
+  #system[hidden], #sys-body[hidden], #sys-error[hidden] { display: none; }
+  #sys-error { white-space: pre-wrap; margin: 0; }
   .llama { margin-bottom: 16px; display: grid; grid-template-columns: minmax(200px, 260px) 1fr; gap: 20px; align-items: center; }
   .llama[hidden] { display: none; }
   .llama .label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
@@ -82,7 +84,7 @@
 <header>
   <div>
     <h1>GPU Monitor</h1>
-    <div class="sub">Live temperature, power draw and memory usage</div>
+    <div class="sub">Live GPU, CPU, memory, disk and inference stats</div>
   </div>
   <label class="controls">Refresh
     <select id="interval">
@@ -112,6 +114,18 @@
 </section>
 
 <main id="cards">
+  <section class="card" id="system" hidden>
+    <div class="card-head"><b>SYSTEM</b><span id="sys-cores"></span></div>
+    <div class="gpu-name" id="sys-name">This PC</div>
+    <div class="card-body" id="sys-body">
+      <div id="sys-metrics"></div>
+      <div>
+        <div class="chart-title" id="sys-title">LIVE HISTORY · LAST 15 MIN</div>
+        <canvas id="sys-canvas" role="img" aria-label="CPU, memory and disk history"></canvas>
+      </div>
+    </div>
+    <p class="note" id="sys-error" hidden></p>
+  </section>
   <section class="card message" id="message">
     <h2>Waiting for GPU data</h2>
     <p>nvidia-smi readings will appear here.</p>
@@ -145,6 +159,11 @@ function fmt(value, suffix = "", digits = 0) {
   return value == null ? "—" : `${Number(value).toFixed(digits)}${suffix}`;
 }
 function clamp01(x) { return Math.min(1, Math.max(0, x)); }
+function formatNumber(value, digits = 0) {
+  const n = Number(value);
+  if (Math.abs(n) >= 10000 && digits === 0) return `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k`;
+  return n.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
 
 function temperatureColor(t) {
   if (t == null) return css("--blue");
@@ -266,10 +285,19 @@ function drawHistory(canvas, series, history, windowSeconds) {
     ctx.font = `600 11px ${font}`;
     ctx.textAlign = "left"; ctx.textBaseline = "top";
     ctx.fillText(`${s.label} · ${s.unit}`, 0, top);
-    // latest value on the right of the lane title
-    const last = history.length ? history[history.length - 1][s.i] : null;
+    // latest value(s) on the right of the lane title
+    const lines = s.lines || [{ i: s.i, color: s.color }];
+    const lastRow = history.length ? history[history.length - 1] : null;
     ctx.textAlign = "right";
-    ctx.fillText(last == null ? "—" : `${Number(last).toFixed(s.nowDigits ?? s.digits)} ${s.unit}`, right, top);
+    let textRight = right;
+    for (const line of [...lines].reverse()) {
+      const v = lastRow ? lastRow[line.i] : null;
+      const text = (line.name ? `${line.name} ` : "") +
+        (v == null ? "—" : `${formatNumber(v, s.nowDigits ?? s.digits)}${lines.length > 1 ? "" : " " + s.unit}`);
+      ctx.fillStyle = line.color;
+      ctx.fillText(text, textRight, top);
+      textRight -= ctx.measureText(text).width + 12;
+    }
 
     ctx.fillStyle = plotBg;
     ctx.fillRect(left, plotTop, right - left, baseline - plotTop);
@@ -282,7 +310,9 @@ function drawHistory(canvas, series, history, windowSeconds) {
       ctx.beginPath(); ctx.moveTo(left, Math.round(y) + .5); ctx.lineTo(right, Math.round(y) + .5); ctx.stroke();
       if (level % 2 === 0) {
         ctx.fillStyle = muted; ctx.textAlign = "right";
-        ctx.fillText(`${(ceiling * f).toFixed(s.digits)} ${s.unit}`, left - 6, y);
+        const tick = ceiling * f;
+        const tickText = tick >= 1000 ? `${+(tick / 1000).toFixed(1)}k` : formatNumber(tick, s.digits);
+        ctx.fillText(`${tickText} ${s.unit}`, left - 6, y);
       }
     }
 
@@ -293,8 +323,9 @@ function drawHistory(canvas, series, history, windowSeconds) {
       ctx.beginPath(); ctx.moveTo(x, plotTop); ctx.lineTo(x, baseline); ctx.stroke();
     }
 
-    // trace, broken wherever a reading is missing
-    ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = 2; ctx.lineJoin = "round";
+    // traces, broken wherever a reading is missing
+    for (const line of lines) {
+    ctx.strokeStyle = line.color; ctx.fillStyle = line.color; ctx.lineWidth = 2; ctx.lineJoin = "round";
     let run = [];
     const flush = () => {
       if (run.length > 1) {
@@ -307,13 +338,14 @@ function drawHistory(canvas, series, history, windowSeconds) {
       run = [];
     };
     for (const sample of history) {
-      const value = sample[s.i];
+      const value = sample[line.i];
       if (value == null) { flush(); continue; }
       const x = right - (right - left) * clamp01(sample[0] / windowSeconds);
       const y = baseline - (baseline - plotTop) * clamp01(value / ceiling);
       run.push([x, y]);
     }
     flush();
+    }
   });
 
   ctx.fillStyle = muted; ctx.font = `11px ${font}`; ctx.textBaseline = "bottom";
@@ -345,8 +377,69 @@ function renderAccess(access) {
   }
 }
 
+let systemParts = null;
+
+function renderSystem(system) {
+  const card = $("system");
+  if (!system) { card.hidden = true; return; }
+  card.hidden = false;
+  if (!systemParts) {
+    const box = $("sys-metrics");
+    systemParts = { cpu: metricBlock("CPU"), ram: metricBlock("MEMORY · GB", true), disk: metricBlock("DISK ACTIVITY · ALL DRIVES", true) };
+    box.append(systemParts.cpu.root, systemParts.ram.root, systemParts.disk.root);
+  }
+  $("sys-name").textContent = system.name || "This PC";
+  const ok = system.ok && system.latest;
+  $("sys-body").hidden = !ok;
+  $("sys-error").hidden = !!ok;
+  if (!ok) {
+    $("sys-error").textContent = system.error || "Waiting for the first reading…";
+    $("sys-cores").textContent = "";
+    return;
+  }
+  const d = system.latest;
+  const physical = d.physicalCores && d.physicalCores !== d.cores ? `${d.physicalCores} cores · ${d.cores} threads` : `${d.cores} cores`;
+  $("sys-cores").textContent = physical;
+
+  const cpuNote = [d.busiestCore != null ? `Busiest core ${fmt(d.busiestCore, "%")}` : null,
+                   d.mhz ? `${(d.mhz / 1000).toFixed(2)} GHz` : null].filter(Boolean).join(" · ") || "Total processor load";
+  setMetric(systemParts.cpu, fmt(d.cpu, "%"), cpuNote,
+            d.cpu >= 90 ? css("--red") : d.cpu >= 70 ? css("--amber") : css("--blue"), d.cpu / 100);
+
+  const swap = d.swapTotal ? ` · page file ${d.swapUsed.toFixed(1)} GB` : "";
+  setMetric(systemParts.ram, `${d.ramUsed.toFixed(1)} / ${d.ramTotal.toFixed(1)} GB`, `${fmt(d.ramPercent, "%")} used${swap}`,
+            d.ramPercent >= 90 ? css("--red") : d.ramPercent >= 75 ? css("--amber") : css("--green"), d.ramPercent / 100);
+
+  if (d.readIops == null) {
+    setMetric(systemParts.disk, "—", d.diskNote || "Measuring…", css("--violet"), 0);
+  } else {
+    const total = d.readIops + d.writeIops;
+    const peak = Math.max(1, ...system.history.map((r) => (r[3] || 0) + (r[4] || 0)));
+    setMetric(systemParts.disk, `${formatNumber(total)} IOPS`,
+              `Read ${formatNumber(d.readIops)} · Write ${formatNumber(d.writeIops)} IOPS · ` +
+              `${d.readMBs.toFixed(1)} / ${d.writeMBs.toFixed(1)} MB/s`,
+              css("--violet"), total / peak);
+  }
+  drawSystem();
+}
+
+function drawSystem() {
+  const system = latest && latest.system;
+  if (!system || !system.ok || !system.latest) return;
+  const seconds = latest.historySeconds || 900;
+  $("sys-title").textContent = `LIVE HISTORY · LAST ${Math.round(seconds / 60)} MIN`;
+  const peakIops = Math.max(0, ...system.history.map((r) => Math.max(r[3] || 0, r[4] || 0)));
+  drawHistory($("sys-canvas"), [
+    { label: "CPU", unit: "%", color: css("--blue"), ceiling: 100, i: 1, digits: 0 },
+    { label: "Memory used", unit: "GB", color: css("--green"), ceiling: system.latest.ramTotal || 1, i: 2, digits: 0, nowDigits: 1 },
+    { label: "Disk", unit: "IOPS", color: css("--violet"), ceiling: niceCeiling(Math.max(peakIops * 1.1, 10)), digits: 0,
+      lines: [{ i: 3, color: css("--violet"), name: "Read" }, { i: 4, color: css("--amber"), name: "Write" }] },
+  ], system.history, seconds);
+}
+
 function render(state) {
   latest = state;
+  renderSystem(state.system);
   renderAccess(state.access);
   renderLlama(state.llama);
   const main = $("cards"), message = $("message");
@@ -384,9 +477,9 @@ function render(state) {
 }
 
 function niceCeiling(value) {
-  const steps = [10, 20, 25, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300, 400, 500, 750, 1000];
-  for (const step of steps) if (value <= step) return step;
-  return Math.ceil(value / 500) * 500;
+  const power = Math.pow(10, Math.floor(Math.log10(Math.max(value, 1e-9))));
+  for (const m of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (value <= m * power) return m * power;
+  return 10 * power;
 }
 
 function drawLlama() {
@@ -448,6 +541,7 @@ function renderLlama(llama) {
 
 function drawAll() {
   drawLlama();
+  drawSystem();
   if (!latest || !latest.ok) return;
   for (const gpu of latest.gpus) {
     const card = cards.get(String(gpu.index));
